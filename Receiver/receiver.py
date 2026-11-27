@@ -488,6 +488,40 @@ class Receiver:
         B = Yp @ Xp.conj().T
         return np.linalg.solve(A.T, B.T).T
 
+    def estimate_siso_ofdm_channel(self, received_pilots, pilot_symbols):
+        """
+        Estimate Hf[k] from known OFDM pilots and their received samples.
+
+        received_pilots : 1-D time samples, including cyclic prefixes.
+        pilot_symbols  : (training_symbols, subcarriers), before the IFFT.
+        Returns Hf of shape (subcarriers,), ready for freq_domain=True detection.
+        The channel must stay constant over training and the following data.
+        """
+        wf = self.waveform
+        if wf.name != "OFDM":
+            raise ValueError("Channel estimation needs an OFDM waveform.")
+
+        Xp = np.asarray(pilot_symbols, dtype=complex)
+        yp = np.asarray(received_pilots, dtype=complex)
+        n = wf.n_subcarriers
+        if Xp.ndim != 2 or Xp.shape[0] == 0 or Xp.shape[1] != n:
+            raise ValueError("pilot_symbols must have shape (training_symbols, subcarriers).")
+        n_samples = Xp.shape[0] * (n + wf.cyclic_prefix)
+        if yp.ndim != 1 or yp.size != n_samples:
+            raise ValueError("received_pilots must contain exactly the complete training symbols.")
+        if not (np.isfinite(Xp).all() and np.isfinite(yp).all()):
+            raise ValueError("Pilots and received samples must be finite.")
+        if np.any(np.sum(np.abs(Xp) ** 2, axis=0) == 0):
+            raise ValueError("Every subcarrier needs nonzero total pilot energy.")
+
+        Yp = wf.demodulate(yp).reshape(Xp.shape)
+        Hf = np.empty(n, dtype=complex)
+        for k in range(n):
+            Hf[k] = self.estimate_channel(
+                Yp[:, k][None, :], Xp[:, k][None, :]
+            )[0, 0]
+        return Hf
+
     # ---------- non-coherent detection ----------
     def _require_psk(self):
         """Differential schemes require a constant-modulus constellation."""
